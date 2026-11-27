@@ -38,6 +38,7 @@ Alistar's Rhythm — десктопная ритм-игра в стиле Guitar
 from __future__ import annotations
 
 import array
+import colorsys
 import math
 import sys
 from dataclasses import dataclass
@@ -134,6 +135,14 @@ SPAWN_Y = -60
 NOTE_SIZE = 46
 FLASH_TIME = 0.20
 
+# --- Волны (ripple) при нажатии на стрелку ---
+RIPPLE_START_RADIUS = 10.0
+RIPPLE_MAX_RADIUS = 170.0
+RIPPLE_LIFETIME = 0.6
+RIPPLE_RINGS = 3                          # колец на волну (перелив)
+PERFECT_WINDOW = 0.05                     # отклонение (сек), при котором попадание «идеальное»
+PERFECT_RIPPLE_COLOR = (255, 215, 90)     # золотая волна за Perfect
+
 # --- Состояния игры ---
 STATE_MENU = "menu"            # главное меню (отдельное окно, кнопки)
 STATE_SONG_SELECT = "song_select"  # выбор песни (отдельное окно)
@@ -171,6 +180,49 @@ class Note:
     @property
     def end_time(self) -> float:
         return self.time + max(0.0, self.duration)
+
+
+@dataclass
+class RippleWave:
+    """Расходящаяся волна-кольцо: обновляется по dt и сама себя рисует."""
+    x: float
+    y: float
+    base_color: Tuple[int, int, int]
+    radius: float = RIPPLE_START_RADIUS
+    max_radius: float = RIPPLE_MAX_RADIUS
+    lifetime: float = RIPPLE_LIFETIME
+    current_life: float = 0.0
+    width: int = 4
+
+    @property
+    def progress(self) -> float:
+        return min(1.0, self.current_life / self.lifetime) if self.lifetime > 0 else 1.0
+
+    def update(self, dt: float) -> bool:
+        """Продвинуть волну; вернуть False, когда она отжила своё (для очистки списка)."""
+        self.current_life += dt
+        t = self.progress
+        # ease-out: быстро в начале, плавно к концу
+        self.radius = RIPPLE_START_RADIUS + (self.max_radius - RIPPLE_START_RADIUS) * (1.0 - (1.0 - t) ** 2)
+        return self.current_life < self.lifetime
+
+    def draw(self, surface: pygame.Surface) -> None:
+        """Нарисовать 2-3 кольца с переливом оттенка и затуханием альфы."""
+        t = self.progress
+        alpha = int(230 * (1.0 - t) ** 1.5)
+        if alpha <= 0:
+            return
+        h, s, v = colorsys.rgb_to_hsv(*(c / 255.0 for c in self.base_color))
+        v = min(1.0, v + 0.25 * t)
+        cx, cy = int(self.x), int(self.y)
+        for i in range(RIPPLE_RINGS):
+            ring_radius = self.radius - i * (4.0 + self.radius * 0.08)
+            a = alpha - i * 70
+            if ring_radius <= 0 or a <= 0:
+                continue
+            cr, cg, cb = colorsys.hsv_to_rgb((h + i * 0.05 + 0.20 * t) % 1.0, s, v)
+            pygame.draw.circle(surface, (int(cr * 255), int(cg * 255), int(cb * 255), a),
+                               (cx, cy), int(ring_radius), self.width)
 
 
 # ===========================================================================
@@ -717,6 +769,7 @@ class Game:
         self.combo = 0
         self.hp = START_HP
         self.flash = [0.0] * LANES
+        self.active_waves: List[RippleWave] = []   # волны от нажатий (чистятся в update)
         self._song_time = 0.0
         self._started = False
         self._song_start_ticks = 0
@@ -938,6 +991,8 @@ class Game:
 
     # -- обновление ---------------------------------------------------------
     def update(self, dt: float, song_time: float) -> None:
+        # Волны живут своей жизнью даже в паузе/после конца — и удаляются по истечении.
+        self.active_waves = [w for w in self.active_waves if w.update(dt)]
         if self.state != STATE_PLAYING:
             return
         self._song_time = song_time
@@ -1026,6 +1081,7 @@ class Game:
         ]
         if candidates:
             note = min(candidates, key=lambda n: abs(song_time - n.time))
+            perfect = abs(song_time - note.time) <= PERFECT_WINDOW
             note.hit = True
             self.combo += 1
             self.score += SCORE_PER_HIT * self.multiplier()
@@ -1040,7 +1096,23 @@ class Game:
                 except Exception:
                     pass
         else:
+            perfect = False
             self._register_miss()             # промах: нажатие впустую
+
+        self._spawn_ripple(lane, perfect)
+
+    def _spawn_ripple(self, lane: int, perfect: bool = False) -> None:
+        """Двойная волна из центра зоны хита; за Perfect — крупнее и золотая."""
+        x = LANE_LEFT + lane * LANE_WIDTH + LANE_WIDTH // 2
+        color = PERFECT_RIPPLE_COLOR if perfect else LANE_COLORS[lane]
+        scale = 1.35 if perfect else 1.0
+        # Большая прозрачная + маленькая яркая: эффект «сочности».
+        self.active_waves.append(RippleWave(
+            x, HIT_LINE_Y, color, max_radius=RIPPLE_MAX_RADIUS * scale,
+            lifetime=RIPPLE_LIFETIME * 1.2, width=3))
+        self.active_waves.append(RippleWave(
+            x, HIT_LINE_Y, color, max_radius=RIPPLE_MAX_RADIUS * 0.65 * scale,
+            lifetime=RIPPLE_LIFETIME * 0.8, width=5))
 
     def release_lane(self, lane: int, song_time: float) -> None:
         """
@@ -1147,6 +1219,10 @@ class Game:
                 ov.blit(flash_surf, (lx, 0))
                 pygame.draw.rect(ov, (*LANE_COLORS[lane], min(255, a + 60)),
                                  pygame.Rect(lx, HIT_LINE_Y - 8, LANE_WIDTH, 16))
+
+        # Волны от нажатий: над фоном/рецепторами, но под нотами.
+        for wave in self.active_waves:
+            wave.draw(ov)
 
         # Ноты.
         if self.state == STATE_PLAYING or self.active:

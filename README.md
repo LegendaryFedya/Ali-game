@@ -11,6 +11,95 @@ Desktop: Windows. Мобильная обёртка (Capacitor) — в план�
 
 Нужны Node.js 20+, Rust (GNU toolchain) и WebView2 (на Windows 11 уже есть).
 
+Если Node.js нет:
+
+```powershell
+winget install --id OpenJS.NodeJS.LTS -e
+```
+
+После установки закройте и заново откройте терминал. Альтернатива — установщик
+LTS с [nodejs.org](https://nodejs.org/en/download).
+
+Если Rust нет:
+
+```powershell
+winget install --id Rustlang.Rustup -e
+```
+
+Тоже перезапустите терминал и проверьте `cargo --version`. Для сборки на
+чистой Windows также нужен C++ toolchain: Visual Studio Build Tools с
+компонентом «Desktop development with C++» (MSVC) либо MinGW для GNU
+toolchain.
+
+### Чистая Windows — быстрый старт (GNU + MinGW)
+
+Выполните один раз, затем перезапустите терминал:
+
+```powershell
+winget install --id OpenJS.NodeJS.LTS -e
+winget install --id Rustlang.Rustup -e
+winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
+rustup toolchain install stable-x86_64-pc-windows-gnu
+rustup override set stable-x86_64-pc-windows-gnu
+```
+
+Проверка:
+
+```powershell
+node -v
+cargo --version
+where dlltool
+```
+
+Затем из папки проекта:
+
+```powershell
+build.cmd
+```
+
+Другой вариант — MSVC: установить Visual Studio Build Tools с C++ и выполнить
+`rustup override unset` вместо установки WinLibs.
+
+### Если нужен только готовый exe
+
+Node, Rust и MinGW не нужны. Отправьте другу `release\Alistar Rhythm Setup.exe`
+(или `Alistar Rhythm.exe` + `WebView2Loader.dll`). На Windows 11 WebView2 уже
+есть; на Windows 10 при необходимости доустанавливается WebView2 Runtime.
+
+### Если ошибка `link.exe not found`
+
+Это значит, что Rust использует MSVC-сборку, но не установлен C++ линковщик.
+Выберите один вариант:
+
+**MSVC (стандартный):**
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+**GNU + MinGW (легче; именно так собран этот проект):**
+
+```powershell
+winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
+rustup override set stable-x86_64-pc-windows-gnu
+```
+
+После установки закройте терминал и снова запустите `build.cmd`.
+
+Важно: Node, Rust и Visual Studio нужны **только для сборки**. Пользователю
+готового `exe` нужен только WebView2 (на Windows 11 уже есть).
+
+### Если ошибка `dlltool.exe not found`
+
+Это активный GNU-toolchain, но не установлен MinGW/binutils:
+
+```powershell
+winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
+```
+
+Закройте терминал, проверьте `where dlltool` и снова запустите `build.cmd`.
+`build.cmd` и `scripts/tauri.ps1` сами добавляют путь WinLibs из WinGet в PATH.
+
 ```powershell
 npm install
 npm run app:dev

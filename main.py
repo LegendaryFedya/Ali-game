@@ -66,7 +66,12 @@ HIT_SOUND_PATH = ASSETS_DIR / "hit.wav"           # короткий звук п
 WINDOW_TITLE = "Alistar's Rhythm"
 SCREEN_WIDTH = 1280
 SCREEN_HEIGHT = 720
-FPS = 60                                  # pygame.time.Clock() -> 60 FPS
+TITLEBAR_H = 40                            # высота собственного titlebar (окно без рамки)
+FONT_FAMILY = "Segoe UI, Tahoma, Arial"    # единый шрифт интерфейса
+FPS = 60                                  # pygame.time.Clock() -> лимит по умолчанию
+FPS_LIMIT_OPTIONS = [30, 60, 90, 120, 144, 165, 240, 0]   # 0 = без ограничения
+BG_MODES = ["full", "half", "off"]        # полный 3D / 30 FPS с кэшем / без 3D
+BG_MODE_LABELS = {"full": "60 FPS", "half": "30 FPS", "off": "ВЫКЛ"}
 
 # --- Игровая механика ---
 LANES = 4                                 # количество полос
@@ -106,25 +111,33 @@ ALISTAR_CENTER = False                    # центральная модель 
 SIDE_MODELS = True                        # боковые модели слева/справа (только если ALISTAR_ENABLED)
 SIDE_X = 1.4                              # сдвиг боковых моделей по оси X (меньше = ближе к полю)
 SIDE_MODEL_SCALE = 1.0                    # дополнительный масштаб боковых моделей
+BG_RENDER_SCALE = 0.8                     # 3D-фон рендерим в 80% и апскейлим (дешевле readback)
 
 # --- Управление: полоса 0=Left, 1=Down, 2=Up, 3=Right ---
 LANE_KEYS = [pygame.K_LEFT, pygame.K_DOWN, pygame.K_UP, pygame.K_RIGHT]
 KEY_LABELS = ["LEFT", "DOWN", "UP", "RIGHT"]
 LANE_DIRECTIONS = [(-1, 0), (0, 1), (0, -1), (1, 0)]   # куда «смотрит» стрелка ноты
 
-# --- Цвета (тёмный фон, яркие ноты: красный, синий, зелёный, жёлтый) ---
-BG_COLOR = (10, 10, 16)
+# --- Цвета: стиль Spotify (near-black + зелёный функциональный акцент) ---
+BG_COLOR = (18, 18, 18)           # #121212 — глубокий фон
+PANEL_COLOR = (24, 24, 24)        # #181818 — карточки/панели
+SURFACE_COLOR = (31, 31, 31)      # #1f1f1f — кнопки, поля ввода
+CARD_COLOR = (37, 37, 37)         # #252525 — приподнятая карточка
+BORDER_COLOR = (77, 77, 77)       # #4d4d4d — тонкая обводка
+ACCENT_COLOR = (30, 215, 96)      # #1ed760 — Spotify Green
+NEGATIVE_COLOR = (243, 114, 127)  # #f3727f
+WARNING_COLOR = (255, 164, 43)    # #ffa42b
+INFO_COLOR = (83, 157, 245)       # #539df5
 LANE_COLORS = [
-    (255, 70, 80),     # 0 красный
-    (80, 150, 255),    # 1 синий
-    (90, 225, 120),    # 2 зелёный
-    (255, 210, 60),    # 3 жёлтый
+    NEGATIVE_COLOR,    # 0 красный
+    INFO_COLOR,        # 1 синий
+    ACCENT_COLOR,      # 2 зелёный
+    WARNING_COLOR,     # 3 жёлтый
 ]
 LANE_COLOR_NAMES = ["RED", "BLUE", "GREEN", "YELLOW"]
-TEXT_COLOR = (235, 235, 245)
-SUBTLE_COLOR = (150, 150, 175)
-HIT_LINE_COLOR = (240, 240, 255)
-PANEL_COLOR = (18, 18, 28)
+TEXT_COLOR = (255, 255, 255)
+SUBTLE_COLOR = (179, 179, 179)    # #b3b3b3
+HIT_LINE_COLOR = (255, 255, 255)
 
 # --- Геометрия полос ---
 LANE_AREA_WIDTH = LANES * 150
@@ -280,16 +293,19 @@ def load_notes(path: Path | str) -> List[Note]:
 # ВСПОМОГАТЕЛЬНОЕ РИСОВАНИЕ
 # ===========================================================================
 def draw_arrow(surface: pygame.Surface, center: Tuple[float, float],
-               size: float, color: Tuple[int, int, int],
+               size: float, color: Tuple[int, ...],
                direction: Tuple[int, int]) -> None:
-    """Нарисовать яркую стрелку (полигон) в заданном направлении."""
+    """Нарисовать аккуратную стрелку, геометрически центрированную в center."""
     cx, cy = center
     dx, dy = direction
     nx, ny = -dy, dx                      # вектор, перпендикулярный направлению
     length = size
+    shift = 0.225                         # сдвиг: фигура тянется от -0.55L до +1.0L
 
     def pt(along: float, across: float) -> Tuple[float, float]:
-        return (cx + dx * along + nx * across, cy + dy * along + ny * across)
+        along -= shift * length
+        return (cx + dx * along + nx * across,
+                cy + dy * along + ny * across)
 
     polygon = [
         pt(length, 0.0),                  # кончик стрелки
@@ -301,27 +317,57 @@ def draw_arrow(surface: pygame.Surface, center: Tuple[float, float],
         pt(length * 0.25, -length * 0.55),
     ]
     pygame.draw.polygon(surface, color, polygon)
+    # Тонкий светлый кант для «стильного» объёма.
+    alpha = color[3] if len(color) > 3 else 255
+    edge = tuple(min(255, int(c * 1.25) + 12) for c in color[:3])
+    pygame.draw.polygon(surface, (*edge, alpha), polygon, 1)
 
-
-def _make_font(size: int) -> pygame.font.Font:
-    """Создать шрифт с поддержкой кириллицы (Arial), с запасным вариантом."""
+def _make_font(size: int, bold: bool = False) -> pygame.font.Font:
+    """Создать шрифт интерфейса (Segoe UI) с запасными вариантами."""
     try:
-        return pygame.font.SysFont("Arial", size)
+        return pygame.font.SysFont(FONT_FAMILY, size, bold=bold)
     except Exception:
-        return pygame.font.Font(None, size)
+        font = pygame.font.Font(None, size)
+        font.set_bold(bold)
+        return font
 
 
 def _draw_text(surface: pygame.Surface, text: str, pos: Tuple[int, int],
                font: pygame.font.Font, color: Tuple[int, int, int],
-               center: bool = False) -> None:
-    """Отрисовать строку текста."""
+               center: bool = False, right: bool = False, middle: bool = False,
+               tracking: int = 0) -> None:
+    """Отрисовать строку текста (опционально с межбуквенным трекингом)."""
+    if tracking > 0 and text:
+        glyphs = [font.render(ch, True, color) for ch in text]
+        total = sum(g.get_width() for g in glyphs) + tracking * (len(glyphs) - 1)
+        line_h = font.get_height()
+        x = pos[0] - total // 2 if center else (pos[0] - total if right else pos[0])
+        y = pos[1] - line_h // 2 if center else pos[1]
+        for glyph in glyphs:
+            surface.blit(glyph, (x, y))
+            x += glyph.get_width() + tracking
+        return
     rendered = font.render(text, True, color)
     rect = rendered.get_rect()
     if center:
         rect.center = pos
+    elif right:
+        rect.topright = pos
+    elif middle:
+        rect.midleft = pos
     else:
         rect.topleft = pos
     surface.blit(rendered, rect)
+
+
+def _draw_panel(surface: pygame.Surface, rect: pygame.Rect, radius: int = 12) -> None:
+    """Карточка в стиле Spotify: тяжёлая тень, тёмная поверхность, тонкая обводка."""
+    shadow = pygame.Surface((rect.width + 32, rect.height + 32), pygame.SRCALPHA)
+    pygame.draw.rect(shadow, (0, 0, 0, 140),
+                     pygame.Rect(16, 18, rect.width, rect.height), border_radius=radius)
+    surface.blit(shadow, (rect.left - 16, rect.top - 16))
+    pygame.draw.rect(surface, PANEL_COLOR, rect, border_radius=radius)
+    pygame.draw.rect(surface, (48, 48, 48), rect, 1, border_radius=radius)
 
 
 # ===========================================================================
@@ -418,6 +464,8 @@ class PandaBackground:
         loadPrcFileData("", "audio-library-name null")
         loadPrcFileData("", "notify-level error")
         loadPrcFileData("", "sync-video false")
+        loadPrcFileData("", "hardware-animated-vertices true")
+        loadPrcFileData("", "interpolate-frames true")   # плавная интерполяция 30fps-анимации
 
         from direct.showbase.ShowBase import ShowBase  # type: ignore
         self.base = ShowBase(windowType="offscreen")
@@ -478,6 +526,7 @@ class PandaBackground:
         # которую двигаем для покачивания; анимация зацикливается на каждой.
         self.holder = None
         self.holders = []
+        loaded_model = None
 
         placements = []
         if self.alistar_center:
@@ -489,13 +538,20 @@ class PandaBackground:
         for name, offset_x, scale_mult, is_center in placements:
             holder = base.render.attachNewNode(name)
             holder.setPos(offset_x, 0.0, 0.0)
-            model = self._load_model()
-            if model is not None:
-                model.reparentTo(holder)
-                self._frame_model(model, scale_mult=scale_mult)
-                self._setup_animation(model)
+            if loaded_model is None:
+                model = self._load_model()
+                if model is not None:
+                    model.reparentTo(holder)
+                    self._frame_model(model, scale_mult=scale_mult)
+                    self._setup_animation(model)
+                    loaded_model = model
+                    self.holders.append(holder)
+                    self.models.append(model)
+            else:
+                # Один анимированный меш на обе стороны: скиннинг считается один раз.
+                inst = loaded_model.instanceTo(holder)
                 self.holders.append(holder)
-                self.models.append(model)
+                self.models.append(inst)
             if is_center:
                 self.holder = holder
 
@@ -635,6 +691,10 @@ class PandaBackground:
             return
 
         name = anim_names[0]
+        try:
+            model.setBlend(frameBlend=True)   # 48 кадров при 30 fps -> плавно на 60 fps
+        except Exception:
+            pass
         for method in ("loop", "play"):
             try:
                 getattr(model, method)(name)
@@ -689,11 +749,16 @@ class PandaBackground:
             if not data or len(data) == 0:
                 return None
 
-            surf = pygame.image.frombuffer(data, (w, h), "RGBA").copy()
+            surf = pygame.image.frombuffer(data, (w, h), "RGBA")
             surf = pygame.transform.flip(surf, False, True)  # Panda3D снизу-вверх
             # Подгоняем под размер окна на случай несовпадения.
             if surf.get_size() != (self.width, self.height):
                 surf = pygame.transform.scale(surf, (self.width, self.height))
+            # Без per-pixel alpha blit в разы быстрее (важно для 60 FPS).
+            try:
+                surf = surf.convert()
+            except Exception:
+                pass
             return surf
         except Exception as exc:
             print(f"[Panda3D] Ошибка отрисовки кадра: {exc}", file=sys.stderr)
@@ -748,11 +813,23 @@ class Game:
         self.dragging_sfx = False
         self.volume_rect = pygame.Rect(0, 0, 0, 0)   # заполняется при отрисовке
         self.sfx_volume_rect = pygame.Rect(0, 0, 0, 0)
+        # Лимит FPS и фокус строк в настройках (0=FPS, 1=режим, 2=музыка, 3=звуки).
+        self.fps_limit = FPS
+        self.settings_index = 0
+        self.fps_dropdown_open = False
+        self.fps_dropdown_index = 0
+        self._fps_option_rects: List[Tuple[pygame.Rect, int]] = []
+        self.bg_mode = "full"
+        # Счётчик FPS по Ctrl+F.
+        self.show_fps = False
+        self.current_fps = 0.0
 
-        self.font_title = _make_font(64)
-        self.font_big = _make_font(48)
-        self.font = _make_font(32)
-        self.font_small = _make_font(24)
+        # Единая типографическая шкала (Segoe UI).
+        self.font_big = _make_font(38, bold=True)     # заголовки экранов
+        self.font = _make_font(24)                    # значения / основной текст
+        self.font_small = _make_font(17)              # подписи и подсказки
+        self.font_bold = _make_font(17, bold=True)    # кнопки
+        self.font_label = _make_font(14, bold=True)   # верхние UPPERCASE-лейблы
 
         # Слой для прозрачной полупрозрачной подложки под нотами.
         self.overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
@@ -782,6 +859,53 @@ class Game:
     def toggle_menu_mode(self) -> None:
         """В стартовом меню переключить режим: с HP / без HP."""
         self.menu_no_hp = not self.menu_no_hp
+
+    # -- настройки ----------------------------------------------------------
+    def settings_move(self, delta: int) -> None:
+        """Переместить фокус между строками настроек (циклически)."""
+        self.settings_index = (self.settings_index + delta) % 5
+
+    def cycle_fps(self, delta: int) -> None:
+        """Переключить лимит FPS по списку (0 = без ограничения)."""
+        try:
+            idx = FPS_LIMIT_OPTIONS.index(self.fps_limit)
+        except ValueError:
+            idx = FPS_LIMIT_OPTIONS.index(FPS)
+        self.fps_limit = FPS_LIMIT_OPTIONS[(idx + delta) % len(FPS_LIMIT_OPTIONS)]
+
+    def cycle_bg_mode(self, delta: int) -> None:
+        """Переключить режим 3D-фона: полный / 30 FPS / выкл."""
+        self.bg_mode = BG_MODES[(BG_MODES.index(self.bg_mode) + delta) % len(BG_MODES)]
+
+    def settings_adjust(self, delta: int) -> None:
+        """Изменить значение выбранной строки настроек (←/→)."""
+        if self.settings_index == 0:
+            self.cycle_fps(delta)
+        elif self.settings_index == 1:
+            self.cycle_bg_mode(delta)
+        elif self.settings_index == 2:
+            self.toggle_menu_mode()
+        elif self.settings_index == 3:
+            self.adjust_music_volume(VOLUME_STEP * delta)
+        else:
+            self.set_sfx_volume(self.sfx_volume + VOLUME_STEP * delta)
+
+    def open_fps_dropdown(self) -> None:
+        """Открыть выпадающий список лимита FPS на текущем значении."""
+        try:
+            self.fps_dropdown_index = FPS_LIMIT_OPTIONS.index(self.fps_limit)
+        except ValueError:
+            self.fps_dropdown_index = FPS_LIMIT_OPTIONS.index(FPS)
+        self.fps_dropdown_open = True
+
+    def fps_dropdown_move(self, delta: int) -> None:
+        """Переместить подсветку в выпадающем списке FPS."""
+        self.fps_dropdown_index = (self.fps_dropdown_index + delta) % len(FPS_LIMIT_OPTIONS)
+
+    def fps_dropdown_apply(self) -> None:
+        """Применить выбранный в списке лимит FPS."""
+        self.fps_limit = FPS_LIMIT_OPTIONS[self.fps_dropdown_index]
+        self.fps_dropdown_open = False
 
     def select_song(self, delta: int) -> None:
         """В стартовом меню переключить песню (с циклической прокруткой)."""
@@ -906,6 +1030,8 @@ class Game:
             self._load_best_score()              # перечитать рекорд с диска
             self.state = STATE_SCORES
         elif label == "Настройки":
+            self.settings_index = 0
+            self.fps_dropdown_open = False
             self.state = STATE_SETTINGS
 
     # -- громкость музыки ---------------------------------------------------
@@ -1184,20 +1310,21 @@ class Game:
 
         # Тёмная полупрозрачная подложка под полосами.
         panel = pygame.Rect(x0, 0, width, SCREEN_HEIGHT)
-        pygame.draw.rect(ov, (*PANEL_COLOR, 150), panel)
+        pygame.draw.rect(ov, (*PANEL_COLOR, 170), panel)
 
         # Вертикальные полосы + разделители.
         for lane in range(LANES):
             lx = x0 + lane * LANE_WIDTH
             color = LANE_COLORS[lane]
             lane_surf = pygame.Surface((LANE_WIDTH, SCREEN_HEIGHT), pygame.SRCALPHA)
-            lane_surf.fill((*color, 12))
+            lane_surf.fill((*color, 10))
             ov.blit(lane_surf, (lx, 0))
-            pygame.draw.line(ov, (*color, 60), (lx, 0), (lx, SCREEN_HEIGHT), 1)
+            pygame.draw.line(ov, (*color, 40), (lx, 0), (lx, SCREEN_HEIGHT), 1)
         pygame.draw.line(ov, (*PANEL_COLOR, 200), (x0 + width, 0), (x0 + width, SCREEN_HEIGHT), 1)
 
-        # Линия удара.
-        pygame.draw.line(ov, (*HIT_LINE_COLOR, 230), (x0, HIT_LINE_Y), (x0 + width, HIT_LINE_Y), 4)
+        # Линия удара: мягкое свечение + тонкая яркая линия.
+        pygame.draw.line(ov, (*HIT_LINE_COLOR, 40), (x0, HIT_LINE_Y), (x0 + width, HIT_LINE_Y), 8)
+        pygame.draw.line(ov, (*HIT_LINE_COLOR, 220), (x0, HIT_LINE_Y), (x0 + width, HIT_LINE_Y), 2)
 
         # Рецепторы на линии удара (светятся при вспышке / нажатии).
         for lane in range(LANES):
@@ -1283,33 +1410,49 @@ class Game:
 
     def _draw_ui(self, screen: pygame.Surface) -> None:
         s = screen
-        # Верхняя панель.
+        # Верхняя панель (now-playing bar): тёмная поверхность + тонкий разделитель.
         bar = pygame.Surface((SCREEN_WIDTH, 84), pygame.SRCALPHA)
-        bar.fill((*PANEL_COLOR, 210))
+        bar.fill((*PANEL_COLOR, 255))
         s.blit(bar, (0, 0))
+        pygame.draw.line(s, (49, 49, 49), (0, 83), (SCREEN_WIDTH, 83))
 
-        # Очки (слева).
-        _draw_text(s, f"SCORE  {self.score}", (24, 14), self.font, TEXT_COLOR)
+        # Очки (слева): мелкий серебряный лейбл + белое значение.
+        _draw_text(s, "SCORE", (24, 14), self.font_label, SUBTLE_COLOR, tracking=2)
+        _draw_text(s, str(self.score), (24, 34), self.font, TEXT_COLOR)
         # Комбо + множитель (по центру).
-        combo_txt = f"COMBO {self.combo}   x{self.multiplier()}"
-        _draw_text(s, combo_txt, (SCREEN_WIDTH // 2, 28), self.font, TEXT_COLOR, center=True)
+        _draw_text(s, "COMBO", (SCREEN_WIDTH // 2, 22), self.font_label, SUBTLE_COLOR,
+                   center=True, tracking=2)
+        _draw_text(s, f"{self.combo}   ×{self.multiplier()}", (SCREEN_WIDTH // 2, 50),
+                   self.font, ACCENT_COLOR if self.multiplier() > 1 else TEXT_COLOR, center=True)
         # Здоровье (справа) — только в режиме с HP.
         if not self.no_hp:
             hp_color = _hp_color(self.hp)
-            _draw_text(s, f"HP {self.hp}", (SCREEN_WIDTH - 24, 14), self.font, hp_color)
+            _draw_text(s, "HP", (SCREEN_WIDTH - 24, 14), self.font_label, SUBTLE_COLOR,
+                       right=True, tracking=2)
+            _draw_text(s, str(self.hp), (SCREEN_WIDTH - 24, 34), self.font, hp_color, right=True)
             hp_w = int((SCREEN_WIDTH - 48) * 0.25)
             hp_x = SCREEN_WIDTH - 24 - hp_w
-            pygame.draw.rect(s, (60, 20, 24), pygame.Rect(hp_x, 48, hp_w, 14), border_radius=4)
+            pygame.draw.rect(s, SURFACE_COLOR, pygame.Rect(hp_x, 68, hp_w, 8), border_radius=4)
             fill = int(hp_w * (self.hp / MAX_HP))
             if fill > 0:
-                pygame.draw.rect(s, hp_color, pygame.Rect(hp_x, 48, fill, 14), border_radius=4)
+                pygame.draw.rect(s, hp_color, pygame.Rect(hp_x, 68, fill, 8), border_radius=4)
         else:
-            # В режиме без HP показываем режим справа сверху.
-            _draw_text(s, "NO-HP", (SCREEN_WIDTH - 24, 14), self.font_small, SUBTLE_COLOR)
+            # В режиме без HP показываем серый бейдж справа сверху.
+            badge = pygame.Rect(SCREEN_WIDTH - 108, 16, 84, 30)
+            pygame.draw.rect(s, SURFACE_COLOR, badge, border_radius=15)
+            _draw_text(s, "NO-HP", badge.center, self.font_small, SUBTLE_COLOR, center=True)
 
         # Подсказка управления внизу.
         hint = "LEFT / DOWN / UP / RIGHT — удар     SPACE — старт/перезапуск     ESC — пауза"
         _draw_text(s, hint, (SCREEN_WIDTH // 2, SCREEN_HEIGHT - 22), self.font_small, SUBTLE_COLOR, center=True)
+
+        # Счётчик FPS (Ctrl+F).
+        if self.show_fps:
+            fps = int(round(self.current_fps))
+            color = ACCENT_COLOR if fps >= 55 else WARNING_COLOR if fps >= 30 else NEGATIVE_COLOR
+            pygame.draw.circle(s, color, (SCREEN_WIDTH - 96, SCREEN_HEIGHT - 22), 4)
+            _draw_text(s, f"{fps} FPS", (SCREEN_WIDTH - 24, SCREEN_HEIGHT - 32), self.font_small,
+                       SUBTLE_COLOR, right=True)
 
         # Сообщения состояний.
         if self.state == STATE_MENU:
@@ -1327,61 +1470,63 @@ class Game:
         elif self.state == STATE_GAME_OVER:
             self._draw_center_panel(s, "GAME OVER",
                                     [f"Счёт: {self.score}   Рекорд: {self.best_score}",
-                                     "SPACE — перезапустить     ESC — главное меню"])
+                                     "SPACE — перезапустить     ESC — главное меню"],
+                                    title_color=NEGATIVE_COLOR)
         elif self.state == STATE_END:
             self._draw_center_panel(s, "ПЕСНЯ ЗАКОНЧИЛАСЬ",
                                     [f"Счёт: {self.score}   Рекорд: {self.best_score}",
-                                     "SPACE — перезапустить     ESC — главное меню"])
+                                     "SPACE — перезапустить     ESC — главное меню"],
+                                    title_color=ACCENT_COLOR)
 
         # Предупреждение, если notes.txt не загрузился.
         if self.notes_error:
             _draw_text(s, "notes.txt не найден — запустите python audio_analyzer.py",
-                       (SCREEN_WIDTH // 2, SCREEN_HEIGHT - 50), self.font_small, (255, 120, 120), center=True)
+                       (SCREEN_WIDTH // 2, SCREEN_HEIGHT - 50), self.font_small, NEGATIVE_COLOR, center=True)
 
     def _draw_menu(self, screen: pygame.Surface) -> None:
         """Главное меню (отдельное окно): кнопки Играть / Выбор песни / Рекорды / Настройки."""
         cx = SCREEN_WIDTH // 2
         cy = SCREEN_HEIGHT // 2
-        box_w, box_h = 560, 470
-        box = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
-        box.fill((0, 0, 0, 205))
-        rect = box.get_rect(center=(cx, cy))
-        screen.blit(box, rect)
+        box_w, box_h = 640, 470
+        rect = pygame.Rect(0, 0, box_w, box_h)
+        rect.center = (cx, cy)
+        _draw_panel(screen, rect)
 
-        _draw_text(screen, "ALISTAR'S RHYTHM", (cx, rect.top + 46), self.font_title, TEXT_COLOR, center=True)
-        _draw_text(screen, "Главное меню", (cx, rect.top + 96), self.font_small, SUBTLE_COLOR, center=True)
+        # Заголовок с трекингом + фирменная зелёная черта.
+        _draw_text(screen, "ALISTAR'S RHYTHM", (cx, rect.top + 46), self.font_big,
+                   TEXT_COLOR, center=True, tracking=2)
+        pygame.draw.rect(screen, ACCENT_COLOR, pygame.Rect(cx - 24, rect.top + 76, 48, 4),
+                         border_radius=2)
+        _draw_text(screen, "ГЛАВНОЕ МЕНЮ", (cx, rect.top + 104), self.font_small,
+                   SUBTLE_COLOR, center=True, tracking=3)
 
-        # Кнопки меню.
+        # Кнопки-пилюли меню.
         self._menu_button_rects = []
         n = len(self.menu_buttons)
-        btn_w, btn_h, gap = 300, 52, 14
-        first_y = rect.top + 150
+        btn_w, btn_h, gap = 320, 52, 12
+        first_y = rect.top + 148
         for i, label in enumerate(self.menu_buttons):
             bx = cx - btn_w // 2
             by = first_y + i * (btn_h + gap)
             brect = pygame.Rect(bx, by, btn_w, btn_h)
             self._menu_button_rects.append(brect)
-            selected = (self.menu_button_index == i)
-            color = LANE_COLORS[1] if selected else SUBTLE_COLOR
-            fill = pygame.Surface((btn_w, btn_h), pygame.SRCALPHA)
-            fill.fill((255, 255, 255, 36) if selected else (255, 255, 255, 12))
-            screen.blit(fill, brect.topleft)
-            pygame.draw.rect(screen, color, brect, 2, border_radius=10)
-            mark = ">" if selected else " "
-            _draw_text(screen, f"{mark}  {label}", (cx, by + btn_h // 2 - 2), self.font, TEXT_COLOR if selected else SUBTLE_COLOR, center=True)
+            self._draw_button(screen, brect, label,
+                              selected=(self.menu_button_index == i))
 
-        _draw_text(screen, "стрелки ↑/↓ + SPACE/ENTER    клик мышью    ESC — выход",
-                   (cx, rect.bottom - 22), self.font_small, SUBTLE_COLOR, center=True)
+        _draw_text(screen, "↑/↓ ВЫБОР    SPACE ОК    МЫШЬЮ КЛИК    ESC ВЫХОД",
+                   (cx, rect.bottom - 22), self.font_small, SUBTLE_COLOR, center=True, tracking=1)
 
     def _draw_song_select(self, screen: pygame.Surface) -> None:
         """Отдельное окно выбора песни."""
         cx = SCREEN_WIDTH // 2
         cy = SCREEN_HEIGHT // 2
         box_w, box_h = 720, 480
-        box = pygame.Surface((box_w, box_h), pygame.SRCALPHA); box.fill((0, 0, 0, 205))
-        rect = box.get_rect(center=(cx, cy)); screen.blit(box, rect)
+        rect = pygame.Rect(0, 0, box_w, box_h)
+        rect.center = (cx, cy)
+        _draw_panel(screen, rect)
 
-        _draw_text(screen, "ВЫБОР ПЕСНИ", (cx, rect.top + 42), self.font_title, TEXT_COLOR, center=True)
+        _draw_text(screen, "ВЫБОР ПЕСНИ", (cx, rect.top + 42), self.font_big,
+                   TEXT_COLOR, center=True, tracking=3)
 
         self._song_item_rects = []
         if not self.songs:
@@ -1395,97 +1540,157 @@ class Game:
             start = max(0, min(idx - max_rows // 2, max(0, total - max_rows)))
             for row, i in enumerate(range(start, min(start + max_rows, total))):
                 song = self.songs[i]
-                ry = rect.top + 110 + row * row_h
+                ry = rect.top + 96 + row * row_h
                 r = pygame.Rect(rect.left + 24, ry, box_w - 48, row_h - 4)
                 self._song_item_rects.append((r, i))
                 selected = (i == idx)
+                pygame.draw.rect(screen, CARD_COLOR if selected else SURFACE_COLOR, r,
+                                 border_radius=r.height // 2)
                 if selected:
-                    sel = pygame.Surface((r.width, r.height), pygame.SRCALPHA); sel.fill((255, 255, 255, 30)); screen.blit(sel, r.topleft)
-                    pygame.draw.rect(screen, LANE_COLORS[1], r, 2, border_radius=8)
-                mark = ">" if selected else " "
-                _draw_text(screen, f"{mark} {song.name}", (rect.left + 36, ry + 8), self.font_small, TEXT_COLOR if selected else SUBTLE_COLOR)
+                    pygame.draw.rect(screen, ACCENT_COLOR, r, 1, border_radius=r.height // 2)
+                    pygame.draw.circle(screen, ACCENT_COLOR, (r.left + 18, r.centery), 4)
+                _draw_text(screen, song.name, (r.left + 34, r.centery), self.font_small,
+                           TEXT_COLOR if selected else SUBTLE_COLOR, middle=True)
             # Текущая песня + позиция.
             cur = self.songs[idx].name
-            _draw_text(screen, f"Выбрано: {cur}   ({idx + 1}/{total})", (cx, rect.bottom - 56), self.font_small, TEXT_COLOR, center=True)
+            _draw_text(screen, f"ВЫБРАНО: {cur}   ({idx + 1}/{total})", (cx, rect.bottom - 56),
+                       self.font_small, TEXT_COLOR, center=True)
 
-        _draw_text(screen, "↑/↓ выбор    SPACE/ENTER — играть    ESC — назад",
-                   (cx, rect.bottom - 22), self.font_small, SUBTLE_COLOR, center=True)
+        _draw_text(screen, "↑/↓ ВЫБОР    SPACE/ENTER — ИГРАТЬ    ESC — НАЗАД",
+                   (cx, rect.bottom - 22), self.font_small, SUBTLE_COLOR, center=True, tracking=1)
 
     def _draw_scores(self, screen: pygame.Surface) -> None:
         """Отдельное окно рекордов: лучший забег по очкам."""
         cx = SCREEN_WIDTH // 2
         cy = SCREEN_HEIGHT // 2
         box_w, box_h = 560, 360
-        box = pygame.Surface((box_w, box_h), pygame.SRCALPHA); box.fill((0, 0, 0, 205))
-        rect = box.get_rect(center=(cx, cy)); screen.blit(box, rect)
+        rect = pygame.Rect(0, 0, box_w, box_h)
+        rect.center = (cx, cy)
+        _draw_panel(screen, rect)
 
-        _draw_text(screen, "РЕКОРДЫ", (cx, rect.top + 44), self.font_title, TEXT_COLOR, center=True)
-        _draw_text(screen, "Самый лучший забег по очкам", (cx, rect.top + 96), self.font_small, SUBTLE_COLOR, center=True)
+        _draw_text(screen, "РЕКОРДЫ", (cx, rect.top + 44), self.font_big,
+                   TEXT_COLOR, center=True, tracking=3)
+        _draw_text(screen, "ЛУЧШИЙ ЗАБЕГ ПО ОЧКАМ", (cx, rect.top + 96), self.font_small,
+                   SUBTLE_COLOR, center=True, tracking=1)
 
-        # Большая цифра рекорда.
-        _draw_text(screen, f"{self.best_score}", (cx, cy + 6), self.font_big, LANE_COLORS[3], center=True)
-        _draw_text(screen, "очков", (cx, cy + 46), self.font_small, SUBTLE_COLOR, center=True)
+        # Большая цифра рекорда — фирменный зелёный акцент.
+        _draw_text(screen, f"{self.best_score}", (cx, cy + 6), self.font_big, ACCENT_COLOR, center=True)
+        _draw_text(screen, "ОЧКОВ", (cx, cy + 46), self.font_small, SUBTLE_COLOR, center=True, tracking=3)
 
-        _draw_text(screen, "ESC — назад", (cx, rect.bottom - 28), self.font_small, SUBTLE_COLOR, center=True)
+        _draw_text(screen, "ESC — НАЗАД", (cx, rect.bottom - 28), self.font_small,
+                   SUBTLE_COLOR, center=True, tracking=1)
 
     def _draw_settings(self, screen: pygame.Surface, title: str = "НАСТРОЙКИ",
-                       back_label: str = "ESC — назад") -> None:
-        """Отдельное окно настроек: микшер громкости + режим."""
+                       back_label: str = "ESC — НАЗАД") -> None:
+        """Экран настроек: лимит FPS, режим, громкость. ↑/↓ — строка, ←/→ — значение."""
         cx = SCREEN_WIDTH // 2
         cy = SCREEN_HEIGHT // 2
-        box_w, box_h = 620, 460
-        box = pygame.Surface((box_w, box_h), pygame.SRCALPHA); box.fill((0, 0, 0, 205))
-        rect = box.get_rect(center=(cx, cy)); screen.blit(box, rect)
+        box_w, box_h = 620, 500
+        rect = pygame.Rect(0, 0, box_w, box_h)
+        rect.center = (cx, cy)
+        _draw_panel(screen, rect)
+        left = rect.left + 24
 
-        _draw_text(screen, title, (cx, rect.top + 42), self.font_title, TEXT_COLOR, center=True)
+        _draw_text(screen, title, (cx, rect.top + 42), self.font_big, TEXT_COLOR,
+                   center=True, tracking=3)
 
-        # --- Микшер громкости ---
-        _draw_text(screen, "МИКШЕР ГРОМКОСТИ", (rect.left + 24, rect.top + 100), self.font, TEXT_COLOR)
-        slider_x = rect.left + 24
-        # Громкость музыки.
-        self._draw_slider(screen, "Музыка", self.music_volume, slider_x, rect.top + 150, box_w - 48, "volume_rect")
-        # Громкость звуковых эффектов.
-        self._draw_slider(screen, "Звуки (попадания)", self.sfx_volume, slider_x, rect.top + 235, box_w - 48, "sfx_volume_rect")
+        # --- Громкость ---
+        _draw_text(screen, "ГРОМКОСТЬ", (left, rect.top + 92), self.font_label,
+                   SUBTLE_COLOR, tracking=2)
+        self._draw_slider(screen, "Музыка", self.music_volume, left, rect.top + 146,
+                          box_w - 48, "volume_rect", focused=(self.settings_index == 3))
+        self._draw_slider(screen, "Звуки (попадания)", self.sfx_volume, left, rect.top + 229,
+                          box_w - 48, "sfx_volume_rect", focused=(self.settings_index == 4))
 
-        # --- Режим игры ---
-        mode_label = "Без HP" if self.menu_no_hp else "С HP"
-        _draw_text(screen, f"Режим игры: {mode_label}", (rect.left + 24, rect.top + 320), self.font_small, TEXT_COLOR)
-        _draw_text(screen, "(←/→ или клик — переключить;  [ / ] — громкость музыки,  - / = — звуки)",
-                   (rect.left + 24, rect.top + 346), self.font_small, SUBTLE_COLOR)
+        # --- Игра: лимит FPS + 3D-фон + режим ---
+        _draw_text(screen, "ИГРА", (left, rect.top + 272), self.font_label,
+                   SUBTLE_COLOR, tracking=2)
+        fps_text = "БЕЗ ЛИМИТА" if self.fps_limit == 0 else str(self.fps_limit)
+        bg_text = BG_MODE_LABELS.get(self.bg_mode, self.bg_mode)
+        mode_text = "БЕЗ HP" if self.menu_no_hp else "С HP"
+        pill_x = rect.right - 24 - 190
+        rows = (("ЛИМИТ FPS", fps_text), ("3D-ФОН", bg_text), ("РЕЖИМ ИГРЫ", mode_text))
+        for row, (label, value) in enumerate(rows):
+            y = rect.top + 302 + row * 44
+            focused = self.settings_index == row
+            _draw_text(screen, label, (left, y + 9), self.font_label,
+                       TEXT_COLOR if focused else SUBTLE_COLOR, tracking=1)
+            if focused:
+                pygame.draw.circle(screen, ACCENT_COLOR, (left - 10, y + 17), 3)
+            pill = pygame.Rect(pill_x, y, 190, 34)
+            if row == 0:
+                self._fps_pill_rect = pill
+            elif row == 1:
+                self._bg_pill_rect = pill
+            else:
+                self._mode_pill_rect = pill
+            pygame.draw.rect(screen, SURFACE_COLOR, pill, border_radius=17)
+            pygame.draw.rect(screen, ACCENT_COLOR if focused else BORDER_COLOR, pill, 1,
+                             border_radius=17)
+            _draw_text(screen, f"‹  {value}  ›", pill.center, self.font_bold,
+                       TEXT_COLOR if focused else SUBTLE_COLOR, center=True)
 
-        _draw_text(screen, back_label, (cx, rect.bottom - 22), self.font_small, SUBTLE_COLOR, center=True)
+        _draw_text(screen, "↑/↓ — ВЫБОР   ←/→ — ИЗМЕНИТЬ   [ / ] / - = — ГРОМКОСТЬ",
+                   (left, rect.top + 432), self.font_small, SUBTLE_COLOR, tracking=1)
+
+        _draw_text(screen, back_label, (cx, rect.bottom - 22), self.font_small,
+                   SUBTLE_COLOR, center=True, tracking=1)
+
+        # Выпадающий список лимита FPS (рисуется последним, поверх панели).
+        if self.fps_dropdown_open:
+            item_h = 26
+            list_rect = pygame.Rect(self._fps_pill_rect.x, self._fps_pill_rect.bottom + 6,
+                                    190, item_h * len(FPS_LIMIT_OPTIONS))
+            _draw_panel(screen, list_rect, radius=10)
+            self._fps_option_rects = []
+            for i, value in enumerate(FPS_LIMIT_OPTIONS):
+                item = pygame.Rect(list_rect.left + 4, list_rect.top + 4 + i * item_h,
+                                   list_rect.width - 8, item_h - 2)
+                self._fps_option_rects.append((item, value))
+                if i == self.fps_dropdown_index:
+                    pygame.draw.rect(screen, CARD_COLOR, item, border_radius=7)
+                if value == self.fps_limit:
+                    pygame.draw.circle(screen, ACCENT_COLOR, (item.left + 12, item.centery), 3)
+                label = "Без лимита" if value == 0 else f"{value} FPS"
+                _draw_text(screen, label, (item.left + 24, item.centery), self.font_small,
+                           TEXT_COLOR if i == self.fps_dropdown_index else SUBTLE_COLOR,
+                           middle=True)
 
     def _draw_slider(self, screen: pygame.Surface, label: str, value: float,
-                     x: int, y: int, width: int, rect_attr: str) -> None:
+                     x: int, y: int, width: int, rect_attr: str,
+                     focused: bool = False) -> None:
         """Общий горизонтальный ползунок. rect_attr — атрибут для хит-теста мыши."""
         track_w = width - 90
-        track_h = 14
-        _draw_text(screen, label, (x, y - 22), self.font_small, TEXT_COLOR)
+        track_h = 8
+        _draw_text(screen, label.upper(), (x, y - 22), self.font_label,
+                   TEXT_COLOR if focused else SUBTLE_COLOR, tracking=1)
+        if focused:
+            pygame.draw.circle(screen, ACCENT_COLOR, (x - 10, y - 14), 3)
         track = pygame.Rect(x, y, track_w, track_h)
         setattr(self, rect_attr, track)
-        pygame.draw.rect(screen, (60, 60, 72), track, border_radius=7)
+        pygame.draw.rect(screen, SURFACE_COLOR, track, border_radius=track_h // 2)
         fill_w = int(track_w * value)
         if fill_w > 0:
-            pygame.draw.rect(screen, LANE_COLORS[1], pygame.Rect(x, y, fill_w, track_h), border_radius=7)
-        pygame.draw.rect(screen, SUBTLE_COLOR, track, 1, border_radius=7)
-        knob = pygame.Rect(x + fill_w - 7, y - 5, 14, track_h + 10)
-        pygame.draw.rect(screen, TEXT_COLOR, knob, border_radius=4)
+            pygame.draw.rect(screen, ACCENT_COLOR, pygame.Rect(x, y, fill_w, track_h),
+                             border_radius=track_h // 2)
+        # Круглый белый «knob» как в плеере Spotify.
+        pygame.draw.circle(screen, TEXT_COLOR, (x + fill_w, y + track_h // 2), 9)
         pct = int(round(value * 100))
-        _draw_text(screen, f"{pct}%", (x + track_w + 12, y - 4), self.font_small, TEXT_COLOR)
+        _draw_text(screen, f"{pct}%", (x + track_w + 16, y - 8), self.font_small, TEXT_COLOR)
 
     def _draw_paused(self, screen: pygame.Surface) -> None:
         """Экран паузы: кнопки «Настройки» и «Выйти в главное меню»."""
         cx = SCREEN_WIDTH // 2
         cy = SCREEN_HEIGHT // 2
-        box_w, box_h = 520, 320
-        box = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
-        box.fill((0, 0, 0, 200))
-        rect = box.get_rect(center=(cx, cy))
-        screen.blit(box, rect)
+        box_w, box_h = 620, 320
+        rect = pygame.Rect(0, 0, box_w, box_h)
+        rect.center = (cx, cy)
+        _draw_panel(screen, rect)
 
-        _draw_text(screen, "ПАУЗА", (cx, rect.top + 42), self.font_title, TEXT_COLOR, center=True)
+        _draw_text(screen, "ПАУЗА", (cx, rect.top + 46), self.font_big, TEXT_COLOR,
+                   center=True, tracking=4)
 
-        btn_w, btn_h, gap = 300, 46, 14
+        btn_w, btn_h, gap = 300, 46, 12
 
         # Кнопка «Настройки» (микшер громкости музыки + нажатия кнопок).
         settings_rect = pygame.Rect(cx - btn_w // 2, rect.top + 150, btn_w, btn_h)
@@ -1495,38 +1700,43 @@ class Game:
         # Кнопка «Выйти в главное меню».
         menu_rect = pygame.Rect(cx - btn_w // 2, settings_rect.bottom + gap, btn_w, btn_h)
         self._pause_menu_rect = menu_rect
-        self._draw_button(screen, menu_rect, "Выйти в главное меню")
+        self._draw_button(screen, menu_rect, "В главное меню")
 
-        _draw_text(screen, "ESC / SPACE — продолжить     S — настройки     M — меню",
+        _draw_text(screen, "ESC/SPACE — ПРОДОЛЖИТЬ   S — НАСТРОЙКИ   M — МЕНЮ",
                    (cx, rect.bottom - 24), self.font_small, SUBTLE_COLOR, center=True)
 
     def _draw_paused_settings(self, screen: pygame.Surface) -> None:
         """Настройки из паузы: микшер громкости песни + нажатия кнопок."""
-        self._draw_settings(screen, title="НАСТРОЙКИ", back_label="ESC — назад к паузе")
+        self._draw_settings(screen, title="НАСТРОЙКИ", back_label="ESC — НАЗАД К ПАУЗЕ")
 
     def _draw_button(self, screen: pygame.Surface, rect: pygame.Rect, label: str,
-                     color=None) -> None:
-        """Отрисовать кнопку."""
-        color = color or LANE_COLORS[1]
-        fill = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
-        fill.fill((255, 255, 255, 24))
-        screen.blit(fill, rect.topleft)
-        pygame.draw.rect(screen, color, rect, 2, border_radius=10)
-        _draw_text(screen, label, (rect.centerx, rect.centery - 1), self.font_small, TEXT_COLOR, center=True)
+                     selected: bool = False) -> None:
+        """Кнопка-пилюля Spotify: зелёная для выбора, тёмная для остальных."""
+        radius = rect.height // 2
+        if selected:
+            pygame.draw.rect(screen, ACCENT_COLOR, rect, border_radius=radius)
+            text_color: Tuple[int, int, int] = BG_COLOR
+        else:
+            pygame.draw.rect(screen, SURFACE_COLOR, rect, border_radius=radius)
+            pygame.draw.rect(screen, BORDER_COLOR, rect, 1, border_radius=radius)
+            text_color = TEXT_COLOR
+        _draw_text(screen, label.upper(), rect.center, self.font_bold, text_color,
+                   center=True, tracking=2)
 
     def _draw_volume_slider(self, screen: pygame.Surface) -> None:
         """Ползунок громкости музыки (клик/перетаскивание мышью)."""
         self._draw_slider(screen, "ГРОМКОСТЬ МУЗЫКИ", self.music_volume, 24, 48, 300, "volume_rect")
-        _draw_text(screen, "мышью тяни  |  [ / ]", (24, 70), self.font_small, SUBTLE_COLOR)
+        _draw_text(screen, "МЫШЬЮ ТЯНИ  |  [ / ]", (24, 70), self.font_small, SUBTLE_COLOR)
 
-    def _draw_center_panel(self, screen: pygame.Surface, title: str, lines: List[str]) -> None:
+    def _draw_center_panel(self, screen: pygame.Surface, title: str, lines: List[str],
+                           title_color: Tuple[int, int, int] = TEXT_COLOR) -> None:
         cx = SCREEN_WIDTH // 2
         cy = SCREEN_HEIGHT // 2
-        box = pygame.Surface((760, 200 + 34 * len(lines)), pygame.SRCALPHA)
-        box.fill((0, 0, 0, 190))
-        rect = box.get_rect(center=(cx, cy))
-        screen.blit(box, rect)
-        _draw_text(screen, title, (cx, rect.top + 48), self.font_title, TEXT_COLOR, center=True)
+        rect = pygame.Rect(0, 0, 760, 200 + 34 * len(lines))
+        rect.center = (cx, cy)
+        _draw_panel(screen, rect)
+        _draw_text(screen, title, (cx, rect.top + 48), self.font_big, title_color,
+                   center=True, tracking=3)
         for i, line in enumerate(lines):
             _draw_text(screen, line, (cx, rect.top + 110 + i * 34), self.font, SUBTLE_COLOR, center=True)
 
@@ -1541,10 +1751,10 @@ def _brighten(color: Tuple[int, int, int], factor: float) -> Tuple[int, int, int
 
 def _hp_color(hp: int) -> Tuple[int, int, int]:
     if hp > 50:
-        return (90, 225, 120)
+        return ACCENT_COLOR
     if hp > 25:
-        return (255, 210, 60)
-    return (255, 80, 90)
+        return WARNING_COLOR
+    return NEGATIVE_COLOR
 
 
 # Аудио-расширения для поиска песен.
@@ -1574,12 +1784,81 @@ def _volume_from_x(rect: pygame.Rect, mouse_x: int) -> float:
 
 
 def _draw_fallback_background(screen: pygame.Surface) -> None:
-    """Тёмный фон-заглушка, если 3D недоступно."""
+    """Фон-заглушка в стиле Spotify: near-black с мягким градиентом, если 3D недоступно."""
     screen.fill(BG_COLOR)
-    # Лёгкий вертикальный градиент.
     for y in range(0, SCREEN_HEIGHT, 4):
-        shade = int(10 + 14 * (y / SCREEN_HEIGHT))
-        pygame.draw.rect(screen, (shade, shade, shade + 4), pygame.Rect(0, y, SCREEN_WIDTH, 4))
+        shade = int(18 + 6 * (y / SCREEN_HEIGHT))
+        pygame.draw.rect(screen, (shade, shade, shade), pygame.Rect(0, y, SCREEN_WIDTH, 4))
+
+
+def _make_window_icon() -> pygame.Surface:
+    """Иконка окна: зелёный круг Spotify с чёрным треугольником play."""
+    icon = pygame.Surface((32, 32), pygame.SRCALPHA)
+    pygame.draw.circle(icon, ACCENT_COLOR, (16, 16), 15)
+    pygame.draw.polygon(icon, BG_COLOR, [(13, 9), (24, 16), (13, 23)])
+    return icon
+
+
+class TitleBar:
+    """Собственная шапка окна: бренд, перетаскивание и кнопки свернуть/закрыть."""
+
+    def __init__(self) -> None:
+        self.font = _make_font(14, bold=True)
+        self.min_rect = pygame.Rect(SCREEN_WIDTH - 74, 7, 28, 28)
+        self.close_rect = pygame.Rect(SCREEN_WIDTH - 40, 7, 28, 28)
+
+    def draw(self, surface: pygame.Surface, mouse_pos: Tuple[int, int]) -> None:
+        pygame.draw.rect(surface, BG_COLOR, pygame.Rect(0, 0, SCREEN_WIDTH, TITLEBAR_H))
+        pygame.draw.line(surface, (40, 40, 40), (0, TITLEBAR_H - 1), (SCREEN_WIDTH, TITLEBAR_H - 1))
+
+        # Бренд: зелёный play + название.
+        cx, cy = 22, TITLEBAR_H // 2
+        pygame.draw.circle(surface, ACCENT_COLOR, (cx, cy), 9)
+        pygame.draw.polygon(surface, BG_COLOR, [(cx - 3, cy - 5), (cx + 5, cy), (cx - 3, cy + 5)])
+        _draw_text(surface, WINDOW_TITLE.upper(), (42, 12), self.font, TEXT_COLOR, tracking=2)
+
+        # Кнопки окна.
+        for rect, is_close in ((self.min_rect, False), (self.close_rect, True)):
+            hover = rect.collidepoint(mouse_pos)
+            fill = (NEGATIVE_COLOR if hover else SURFACE_COLOR) if is_close else (CARD_COLOR if hover else SURFACE_COLOR)
+            glyph = BG_COLOR if (hover and is_close) else TEXT_COLOR
+            pygame.draw.circle(surface, fill, rect.center, rect.width // 2)
+            if is_close:
+                d = 5
+                pygame.draw.line(surface, glyph, (rect.centerx - d, rect.centery - d),
+                                 (rect.centerx + d, rect.centery + d), 2)
+                pygame.draw.line(surface, glyph, (rect.centerx - d, rect.centery + d),
+                                 (rect.centerx + d, rect.centery - d), 2)
+            else:
+                pygame.draw.line(surface, glyph, (rect.centerx - 5, rect.centery),
+                                 (rect.centerx + 5, rect.centery), 2)
+
+    def handle_event(self, event: pygame.event.Event) -> Optional[str]:
+        """Вернуть 'close' / 'minimize' / 'drag' для кликов в шапке, иначе None."""
+        if event.type not in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
+            return None
+        if event.pos[1] >= TITLEBAR_H:
+            return None
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.close_rect.collidepoint(event.pos):
+                return "close"
+            if self.min_rect.collidepoint(event.pos):
+                return "minimize"
+            self._start_drag()
+        return "drag"
+
+    @staticmethod
+    def _start_drag() -> None:
+        """Начать перетаскивание окна без рамки средствами Windows."""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            hwnd = pygame.display.get_wm_info().get("window")
+            ctypes.windll.user32.ReleaseCapture()
+            ctypes.windll.user32.SendMessageW(hwnd, 0x00A1, 0x0002, 0)  # WM_NCLBUTTONDOWN / HTCAPTION
+        except Exception:
+            pass
 
 
 # ===========================================================================
@@ -1596,8 +1875,11 @@ def main() -> int:
     except Exception as exc:
         print(f"[audio] pygame.mixer недоступен: {exc}", file=sys.stderr)
 
-    screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+    display = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT + TITLEBAR_H), pygame.NOFRAME)
     pygame.display.set_caption(WINDOW_TITLE)
+    pygame.display.set_icon(_make_window_icon())
+    canvas = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+    titlebar = TitleBar()
 
     # --- Музыка + список песен для выбора в меню ---
     # Загрузка конкретной песни происходит при старте (_start_music).
@@ -1620,31 +1902,60 @@ def main() -> int:
     # --- 3D-фон (Panda3D, опционально; по умолчанию выключено, игра проще) ---
     panda = None
     if ALISTAR_ENABLED:
-        panda = PandaBackground(SCREEN_WIDTH, SCREEN_HEIGHT, ALISTAR_MODEL_PATH, bpm=BPM)
+        panda = PandaBackground(int(SCREEN_WIDTH * BG_RENDER_SCALE),
+                                int(SCREEN_HEIGHT * BG_RENDER_SCALE),
+                                ALISTAR_MODEL_PATH, bpm=BPM)
 
-    game = Game(screen, notes, hit_sound, music_ok, notes_error=notes_error,
+    game = Game(canvas, notes, hit_sound, music_ok, notes_error=notes_error,
                 songs=songs, notes_path=NOTES_PATH)
 
     clock = pygame.time.Clock()      # pygame.time.Clock() для 60 FPS
     running = True
+    panda_surface: Optional[pygame.Surface] = None
+    panda_last_render = -1.0
 
     try:
         while running:
-            dt = clock.tick(FPS) / 1000.0
+            dt = clock.tick_busy_loop(game.fps_limit) / 1000.0
+            game.current_fps = clock.get_fps()
             song_time = game.song_time()
 
             # --- События ---
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
-                elif event.type == pygame.KEYDOWN:
+                    continue
+
+                # Собственный titlebar: перетаскивание, кнопки, поглощение кликов.
+                if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION) \
+                        and event.pos[1] < TITLEBAR_H:
+                    action = titlebar.handle_event(event)
+                    if action == "close":
+                        running = False
+                    elif action == "minimize":
+                        pygame.display.iconify()
+                    if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                        game.dragging_volume = False
+                        game.dragging_sfx = False
+                    continue
+
+                # Координаты мыши: из окна в игровое полотно (сдвиг на titlebar).
+                if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
+                    mx, my = event.pos
+                    event = pygame.event.Event(event.type, {**event.dict, "pos": (mx, my - TITLEBAR_H)})
+
+                if event.type == pygame.KEYDOWN:
                     key = event.key
-                    if key == pygame.K_q:                            # Q — выход из игры
+                    if key == pygame.K_f and (event.mod & pygame.KMOD_CTRL):
+                        game.show_fps = not game.show_fps         # Ctrl+F — счётчик FPS
+                    elif key == pygame.K_q:                          # Q — выход из игры
                         running = False
                     elif key == pygame.K_ESCAPE:
                         # Esc: во время игры — пауза; после завершения забега — в главное меню;
                         # в подменю — назад; в главном меню — выход из игры.
-                        if game.state == STATE_PAUSED_SETTINGS:
+                        if game.state in (STATE_SETTINGS, STATE_PAUSED_SETTINGS) and game.fps_dropdown_open:
+                            game.fps_dropdown_open = False            # сначала закрыть выпадающий список
+                        elif game.state == STATE_PAUSED_SETTINGS:
                             game.state = STATE_PAUSED                # из настроек паузы — назад к паузе
                         elif game.state in (STATE_PLAYING, STATE_PAUSED):
                             game.toggle_pause()
@@ -1655,7 +1966,11 @@ def main() -> int:
                         else:
                             running = False                          # в главном меню — выход
                     elif key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
-                        if game.state == STATE_MENU:
+                        if game.state in (STATE_SETTINGS, STATE_PAUSED_SETTINGS) and game.fps_dropdown_open:
+                            game.fps_dropdown_apply()                # Enter/Space — применить из списка
+                        elif game.state in (STATE_SETTINGS, STATE_PAUSED_SETTINGS) and game.settings_index == 0:
+                            game.open_fps_dropdown()                 # Enter/Space на строке FPS — открыть список
+                        elif game.state == STATE_MENU:
                             game.menu_activate()                     # Играть / Выбор песни / Рекорды / Настройки
                         elif game.state == STATE_SONG_SELECT:
                             game.start_or_restart(no_hp=game.menu_no_hp)   # выбранная песня + играть
@@ -1681,9 +1996,15 @@ def main() -> int:
                         elif key == pygame.K_PAGEDOWN:
                             game.select_song(+5)
                     elif game.state == STATE_SETTINGS:
-                        # Настройки: микшер громкости + режим.
-                        if key in (pygame.K_LEFT, pygame.K_RIGHT):
-                            game.toggle_menu_mode()
+                        # Настройки: ↑/↓ — строка, ←/→ — значение; шорткаты громкости.
+                        if game.fps_dropdown_open and key in (pygame.K_UP, pygame.K_DOWN):
+                            game.fps_dropdown_move(+1 if key == pygame.K_DOWN else -1)
+                        elif game.fps_dropdown_open:
+                            pass
+                        elif key in (pygame.K_UP, pygame.K_DOWN):
+                            game.settings_move(+1 if key == pygame.K_DOWN else -1)
+                        elif key in (pygame.K_LEFT, pygame.K_RIGHT):
+                            game.settings_adjust(+1 if key == pygame.K_RIGHT else -1)
                         elif key == pygame.K_LEFTBRACKET:
                             game.adjust_music_volume(-VOLUME_STEP)
                         elif key == pygame.K_RIGHTBRACKET:
@@ -1696,11 +2017,19 @@ def main() -> int:
                         if key == pygame.K_m:                       # M в паузе — выйти в главное меню
                             game.back_to_menu()
                         elif key == pygame.K_s:                     # S в паузе — настройки
+                            game.settings_index = 0
+                            game.fps_dropdown_open = False
                             game.state = STATE_PAUSED_SETTINGS
                     elif game.state == STATE_PAUSED_SETTINGS:
-                        # Настройки из паузы: микшер громкости песни + нажатия кнопок.
-                        if key in (pygame.K_LEFT, pygame.K_RIGHT):
-                            game.toggle_menu_mode()
+                        # Настройки из паузы: те же строки, что и в главном меню.
+                        if game.fps_dropdown_open and key in (pygame.K_UP, pygame.K_DOWN):
+                            game.fps_dropdown_move(+1 if key == pygame.K_DOWN else -1)
+                        elif game.fps_dropdown_open:
+                            pass
+                        elif key in (pygame.K_UP, pygame.K_DOWN):
+                            game.settings_move(+1 if key == pygame.K_DOWN else -1)
+                        elif key in (pygame.K_LEFT, pygame.K_RIGHT):
+                            game.settings_adjust(+1 if key == pygame.K_RIGHT else -1)
                         elif key == pygame.K_LEFTBRACKET:
                             game.adjust_music_volume(-VOLUME_STEP)
                         elif key == pygame.K_RIGHTBRACKET:
@@ -1725,16 +2054,39 @@ def main() -> int:
                 # --- Мышь ---
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     pos = event.pos
-                    # Ползунки громкости (настройки главного меню / настройки паузы).
-                    if game.state in (STATE_SETTINGS, STATE_PAUSED_SETTINGS) and game.volume_rect.collidepoint(pos):
-                        game.dragging_volume = True
-                        game.set_music_volume(_volume_from_x(game.volume_rect, pos[0]))
-                    elif game.state in (STATE_SETTINGS, STATE_PAUSED_SETTINGS) and game.sfx_volume_rect.collidepoint(pos):
-                        game.dragging_sfx = True
-                        game.set_sfx_volume(_volume_from_x(game.sfx_volume_rect, pos[0]))
+                    if game.state in (STATE_SETTINGS, STATE_PAUSED_SETTINGS):
+                        if game.fps_dropdown_open:
+                            # Открытый список: клик по пункту выбирает, любой другой — закрывает.
+                            for opt_rect, value in game._fps_option_rects:
+                                if opt_rect.collidepoint(pos):
+                                    game.fps_limit = value
+                                    break
+                            game.fps_dropdown_open = False
+                        elif game.volume_rect.collidepoint(pos):
+                            game.settings_index = 2
+                            game.dragging_volume = True
+                            game.set_music_volume(_volume_from_x(game.volume_rect, pos[0]))
+                        elif game.sfx_volume_rect.collidepoint(pos):
+                            game.settings_index = 3
+                            game.dragging_sfx = True
+                            game.set_sfx_volume(_volume_from_x(game.sfx_volume_rect, pos[0]))
+                        elif getattr(game, "_fps_pill_rect", None) is not None \
+                                and game._fps_pill_rect.collidepoint(pos):
+                            game.settings_index = 0
+                            game.open_fps_dropdown()
+                        elif getattr(game, "_bg_pill_rect", None) is not None \
+                                and game._bg_pill_rect.collidepoint(pos):
+                            game.settings_index = 1
+                            game.cycle_bg_mode(+1)
+                        elif getattr(game, "_mode_pill_rect", None) is not None \
+                                and game._mode_pill_rect.collidepoint(pos):
+                            game.settings_index = 1
+                            game.toggle_menu_mode()
                     # Клик по кнопке «Настройки» на паузе.
                     elif game.state == STATE_PAUSED and getattr(game, "_pause_settings_rect", None) is not None \
                             and game._pause_settings_rect.collidepoint(pos):
+                        game.settings_index = 0
+                        game.fps_dropdown_open = False
                         game.state = STATE_PAUSED_SETTINGS
                     # Клик по кнопке «Выйти в главное меню» на паузе.
                     elif game.state == STATE_PAUSED and getattr(game, "_pause_menu_rect", None) is not None \
@@ -1768,13 +2120,26 @@ def main() -> int:
 
             # --- Отрисовка: (опционально 3D-фон) + прозрачный 2D-слой ---
             bg_time = pygame.time.get_ticks() / 1000.0
-            bg_surface = panda.render(dt, bg_time) if panda is not None else None
+            bg_surface = None
+            if panda is not None and game.bg_mode != "off":
+                # 30 FPS режим: перерисовываем 3D не чаще 30 раз в секунду.
+                interval = 1.0 / 30.0 if game.bg_mode == "half" else 0.0
+                if panda_surface is None or bg_time - panda_last_render >= interval:
+                    rendered = panda.render(dt, bg_time)
+                    if rendered is not None:
+                        panda_surface = rendered
+                    panda_last_render = bg_time
+                bg_surface = panda_surface
             if bg_surface is not None:
-                screen.blit(bg_surface, (0, 0))
+                if bg_surface.get_size() != (SCREEN_WIDTH, SCREEN_HEIGHT):
+                    bg_surface = pygame.transform.scale(bg_surface, (SCREEN_WIDTH, SCREEN_HEIGHT))
+                canvas.blit(bg_surface, (0, 0))
             else:
-                _draw_fallback_background(screen)
+                _draw_fallback_background(canvas)
 
-            game.draw(screen, song_time)
+            game.draw(canvas, song_time)
+            display.blit(canvas, (0, TITLEBAR_H))
+            titlebar.draw(display, pygame.mouse.get_pos())
             pygame.display.flip()
     finally:
         try:
